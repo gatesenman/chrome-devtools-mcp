@@ -2106,6 +2106,91 @@ describe('cli literal args', () => {
     );
   });
 
+  it('shields dash tokens that follow an array option', () => {
+    const cases: Array<{input: string[]; literalIndexes: number[]}> = [
+      // Issue #3706: space-separated custom properties starting with `--`.
+      {
+        input: [
+          'get_css_styles',
+          '1',
+          '1_1',
+          '--computed-properties',
+          '--brandTone',
+        ],
+        literalIndexes: [4],
+      },
+      {
+        input: [
+          'get_css_styles',
+          '1',
+          '1_1',
+          '--computed-properties',
+          '--brandTone',
+          '--accentColor',
+        ],
+        literalIndexes: [4, 5],
+      },
+      {
+        input: [
+          'get_css_styles',
+          '1',
+          '1_1',
+          '--computed-properties',
+          'color',
+          '--brandTone',
+          'font-size',
+        ],
+        literalIndexes: [5],
+      },
+      {
+        input: ['evaluate_script', '--pageId', '1', '--args', 'a', '--weird'],
+        literalIndexes: [5],
+      },
+    ];
+    for (const {input, literalIndexes} of cases) {
+      const {restored, literalIndexes: actual} = shield(input);
+      assert.deepStrictEqual(actual, literalIndexes, input.join(' '));
+      assert.deepStrictEqual(restored, input);
+    }
+  });
+
+  it('does not treat a known option as an array value', () => {
+    const input = [
+      'get_css_styles',
+      '1',
+      '1_1',
+      '--computed-properties',
+      '--brandTone',
+      '--output-format',
+      'json',
+    ];
+    const {restored, literalIndexes} = shield(input);
+    assert.deepStrictEqual(literalIndexes, [4]);
+    assert.deepStrictEqual(restored, input);
+  });
+
+  it('leaves the equals form of an array option to yargs and shields later values', () => {
+    const input = [
+      'get_css_styles',
+      '1',
+      '1_1',
+      '--computed-properties=--brandTone',
+      '--accentColor',
+    ];
+    const {shielded, restored, literalIndexes} = shield(input);
+    assert.strictEqual(shielded[3], '--computed-properties=--brandTone');
+    assert.deepStrictEqual(literalIndexes, [4]);
+    assert.deepStrictEqual(restored, input);
+  });
+
+  it('leaves yargs-style negative numbers after an array option unshielded', () => {
+    const input = ['evaluate_script', '--args', '-5', '--weird'];
+    const {shielded, restored, literalIndexes} = shield(input);
+    assert.strictEqual(shielded[2], '-5');
+    assert.deepStrictEqual(literalIndexes, [3]);
+    assert.deepStrictEqual(restored, input);
+  });
+
   it('restores values nested in arrays and leaves other values alone', () => {
     const {argv, restore} = shieldLiteralArgs(
       ['fill', '--', '-a', '-b'],
@@ -2114,6 +2199,160 @@ describe('cli literal args', () => {
     assert.deepStrictEqual(restore([argv[1], argv[2], 'x']), ['-a', '-b', 'x']);
     assert.strictEqual(restore(42), 42);
     assert.strictEqual(restore(undefined), undefined);
+  });
+});
+
+describe('cli array option parsing', () => {
+  function parseToolCommand(rawArgs: string[]): Record<string, unknown> {
+    const {argv: cliArgs, restore} = shieldLiteralArgs(rawArgs, commandName => {
+      return Object.hasOwn(commands, commandName)
+        ? getCommandArgSpec(commands[commandName].args)
+        : undefined;
+    });
+
+    let parsedArgs: Record<string, unknown> | undefined;
+    const commandName = rawArgs.find(token => Object.hasOwn(commands, token));
+    assert.ok(commandName, `No tool command in: ${rawArgs.join(' ')}`);
+    const commandDef = commands[commandName];
+
+    const parser = yargs(cliArgs)
+      .locale('en')
+      .exitProcess(false)
+      .strict()
+      .fail((msg, err) => {
+        throw err ?? new Error(msg);
+      });
+
+    const {command, usage} = buildCommand(commandName, commandDef.args);
+    parser.command(
+      command,
+      commandDef.description,
+      y => {
+        y.usage(usage);
+        y.option('output-format', {
+          choices: ['md', 'json'],
+          default: 'md',
+        });
+        registerCommandArgs(y, commandDef.args);
+      },
+      argv => {
+        const commandArgs: Record<string, unknown> = {};
+        for (const argName of Object.keys(commandDef.args)) {
+          if (argName in argv) {
+            commandArgs[argName] = restore(argv[argName]);
+          }
+        }
+        parsedArgs = commandArgs;
+      },
+    );
+
+    parser.parse();
+    assert.ok(parsedArgs, `Command did not match: ${rawArgs.join(' ')}`);
+    return parsedArgs;
+  }
+
+  it('parses space-separated custom properties on --computed-properties', () => {
+    assert.deepStrictEqual(
+      parseToolCommand([
+        'get_css_styles',
+        '1',
+        '1_1',
+        '--computed-properties',
+        '--brandTone',
+      ]),
+      {
+        pageId: 1,
+        uid: '1_1',
+        computedProperties: ['--brandTone'],
+      },
+    );
+  });
+
+  it('still accepts --computed-properties=--brandTone', () => {
+    assert.deepStrictEqual(
+      parseToolCommand([
+        'get_css_styles',
+        '1',
+        '1_1',
+        '--computed-properties=--brandTone',
+      ]),
+      {
+        pageId: 1,
+        uid: '1_1',
+        computedProperties: ['--brandTone'],
+      },
+    );
+  });
+
+  it('parses multiple custom properties, including after the equals form', () => {
+    assert.deepStrictEqual(
+      parseToolCommand([
+        'get_css_styles',
+        '1',
+        '1_1',
+        '--computed-properties',
+        '--brandTone',
+        '--accentColor',
+      ]),
+      {
+        pageId: 1,
+        uid: '1_1',
+        computedProperties: ['--brandTone', '--accentColor'],
+      },
+    );
+    assert.deepStrictEqual(
+      parseToolCommand([
+        'get_css_styles',
+        '1',
+        '1_1',
+        '--computed-properties=--brandTone',
+        '--accentColor',
+      ]),
+      {
+        pageId: 1,
+        uid: '1_1',
+        computedProperties: ['--brandTone', '--accentColor'],
+      },
+    );
+  });
+
+  it('parses mixed regular and custom property names', () => {
+    assert.deepStrictEqual(
+      parseToolCommand([
+        'get_css_styles',
+        '1',
+        '1_1',
+        '--computed-properties',
+        'color',
+        '--brandTone',
+        'font-size',
+      ]),
+      {
+        pageId: 1,
+        uid: '1_1',
+        computedProperties: ['color', '--brandTone', 'font-size'],
+      },
+    );
+  });
+
+  it('stops collecting array values at a known option', () => {
+    assert.deepStrictEqual(
+      parseToolCommand([
+        'get_css_styles',
+        '1',
+        '1_1',
+        '--computed-properties',
+        '--brandTone',
+        '--pageSize',
+        '5',
+      ]),
+      {
+        pageId: 1,
+        uid: '1_1',
+        computedProperties: ['--brandTone'],
+        pageSize: 5,
+      },
+    );
   });
 });
 

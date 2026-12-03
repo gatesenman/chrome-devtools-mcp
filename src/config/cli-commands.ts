@@ -234,9 +234,10 @@ function findCommandIndex(argv: readonly string[]): number {
  *   flag after all positionals are filled is still rejected by yargs;
  * - it starts with `-`, is neither `--` nor a known option of the command, and
  *   follows an option that takes free-form text, as in
- *   `--geolocation -33.86,151.2`. After an option that takes a number or one
- *   of a fixed set of choices, such a token is left to yargs, which rejects
- *   it.
+ *   `--geolocation -33.86,151.2`, or is a value of an array option, as in
+ *   `--computed-properties --brandTone`. After an option that takes a number
+ *   or one of a fixed set of choices, such a token is left to yargs, which
+ *   rejects it.
  *
  * `getSpec` resolves the spec of a command by name and returns `undefined`
  * for tokens that are not a tool command.
@@ -296,7 +297,8 @@ export function shieldLiteralArgs(
     const kind = spec.options.get(optionName(token));
     if (kind !== undefined) {
       result.push(token);
-      if (token.includes('=')) {
+      // An array option may still have space-separated values after `=`.
+      if (token.includes('=') && kind !== 'array') {
         continue;
       }
       if (kind === 'boolean') {
@@ -304,8 +306,16 @@ export function shieldLiteralArgs(
           result.push(argv[++i]);
         }
       } else if (kind === 'array') {
-        while (i + 1 < argv.length && !argv[i + 1].startsWith('-')) {
-          result.push(argv[++i]);
+        while (i + 1 < argv.length) {
+          const value = argv[i + 1];
+          if (!value.startsWith('-') || NEGATIVE_NUMBER.test(value)) {
+            result.push(argv[++i]);
+          } else if (isLiteralOptionValue(value)) {
+            ++i;
+            shield(value);
+          } else {
+            break;
+          }
         }
       } else if (i + 1 < argv.length) {
         const value = argv[++i];
